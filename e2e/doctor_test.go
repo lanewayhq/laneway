@@ -1,6 +1,9 @@
 package e2e
 
 import (
+	"io"
+	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -182,8 +185,8 @@ func TestDoctorChecksEveryServicePortIsLaneways(t *testing.T) {
 	d := testkit.StartDaemon(t)
 	d.MustRunCLI(serviceProject(t, "doctor-svc", "redis = \"7\"\nmailpit = \"v1\"", "").Dir, "link")
 	d.Platform.SetPortHolders(6379, platform.Holder{Program: "redis-server", PID: 4545})
-	// The in-process daemon is this test process.
-	d.Platform.SetPortHolders(1025, platform.Holder{Program: "lane", PID: os.Getpid()})
+	// ss hides the PID of the capability-bearing daemon.
+	d.Platform.SetPortHolders(1025, platform.Holder{})
 
 	res := d.RunCLI(d.Home, "doctor")
 
@@ -220,4 +223,27 @@ func TestDoctorSaysItSkippedTheDatabaseDriverCheckWhenTheConfigCannotBeResolved(
 
 	assertCheck(t, res.Stdout, "warn", "database driver", "skipped: can't resolve the Project's config")
 	assertContains(t, res.Stdout, "laneway.toml")
+}
+
+func TestDoctorUsesReportedListenersWhenSSCannotSeeTheDaemonPID(t *testing.T) {
+	t.Parallel()
+	d := testkit.StartDaemon(t)
+	d.Stop()
+	// Emulate a daemon on privileged ports without binding them on the host.
+	listener, err := net.Listen("unix", d.Paths.Socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("/v1/daemon", func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, `{"pid":42,"proxyAddr":"127.0.0.1:443","httpAddr":"127.0.0.1:80"}`)
+	})
+	server := &http.Server{Handler: mux}
+	defer server.Close()
+	go server.Serve(listener)
+	d.Platform.SetPortHolders(443, platform.Holder{})
+	d.Platform.SetPortHolders(80, platform.Holder{})
+	res := d.RunCLI(d.Home, "doctor")
+	assertCheck(t, res.Stdout, "ok", "port 443", "bound by Laneway")
+	assertCheck(t, res.Stdout, "ok", "port 80", "bound by Laneway")
 }
