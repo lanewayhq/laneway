@@ -27,13 +27,13 @@ Laneway runs Postgres and Mailpit as containers. It prefers rootless Podman; Doc
 
 ```sh
 # Debian / Ubuntu
-sudo apt update && sudo apt install -y git podman unzip
+sudo apt update && sudo apt install -y git podman unzip libcap2-bin
 
 # Arch
-sudo pacman -S --needed git podman unzip
+sudo pacman -S --needed git podman unzip libcap
 
 # Fedora
-sudo dnf install -y git podman unzip
+sudo dnf install -y git podman unzip libcap
 ```
 
 `unzip` is optional. Composer works without it, just more slowly.

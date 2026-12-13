@@ -28,7 +28,7 @@ func TestDoctorReportsAHealthySetup(t *testing.T) {
 	assertCheck(t, res.Stdout, "ok", "service", "")
 	assertCheck(t, res.Stdout, "ok", "port 443", "bound by Laneway")
 	assertCheck(t, res.Stdout, "ok", "port 80", "bound by Laneway")
-	assertCheck(t, res.Stdout, "ok", "port permission", "")
+	assertCheck(t, res.Stdout, "ok", "port permission", "cap_net_bind_service")
 	assertCheck(t, res.Stdout, "ok", "CA in "+platformtest.LinuxStore, "trusted")
 	assertCheck(t, res.Stdout, "ok", "container engine", "podman")
 	assertCheck(t, res.Stdout, "ok", "mise", "2026.10.4")

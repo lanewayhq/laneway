@@ -103,67 +103,26 @@ func (m *machine) wsl() *Linux {
 
 const unprivilegedPortStart = "proc/sys/net/ipv4/ip_unprivileged_port_start"
 
-func TestAllowPrivilegedPortsWritesLanewaysOwnSysctlFile(t *testing.T) {
+func TestAllowPrivilegedPortsGrantsOnlyTheExecutable(t *testing.T) {
 	m := newMachine(t).file(unprivilegedPortStart, "1024\n")
-
-	if _, err := m.linux().AllowPrivilegedPorts(t.Context(), "/usr/bin/lane"); err != nil {
-		t.Fatal(err)
-	}
-
-	if len(m.run.cmds) != 1 {
-		t.Fatalf("ran %q, want one sudo command", m.run.lines())
-	}
-	c := m.run.cmds[0]
-	line := cmdline(c)
-	for _, want := range []string{"sudo sh -c", "> /etc/sysctl.d/99-laneway.conf",
-		"net.ipv4.ip_unprivileged_port_start=80", "sysctl -w net.ipv4.ip_unprivileged_port_start=80"} {
-		if !strings.Contains(line, want) {
-			t.Errorf("command %q does not contain %q", line, want)
-		}
-	}
-	if !c.Interactive {
-		t.Error("sudo must be interactive, to ask for the password")
-	}
-}
-
-func TestAllowPrivilegedPortsKeepsALowEnoughLiveValueButStillWritesItsFile(t *testing.T) {
-	// Another tool's sysctl.d file set it; Laneway must not depend on that.
-	m := newMachine(t).file(unprivilegedPortStart, "80\n").
-		file("etc/sysctl.d/99-lerd-ports.conf", "net.ipv4.ip_unprivileged_port_start=80\n")
-
-	if _, err := m.linux().AllowPrivilegedPorts(t.Context(), "/usr/bin/lane"); err != nil {
-		t.Fatal(err)
-	}
-
-	line := strings.Join(m.run.lines(), "\n")
-	if !strings.Contains(line, "/etc/sysctl.d/99-laneway.conf") {
-		t.Errorf("did not write Laneway's own file: %q", line)
-	}
-	if strings.Contains(line, "sysctl -w") {
-		t.Errorf("changed the live value although it was already 80: %q", line)
-	}
-}
-
-func TestAllowPrivilegedPortsFallsBackToSetcap(t *testing.T) {
-	m := newMachine(t).file(unprivilegedPortStart, "1024\n")
+	granted := false
 	m.run.respond = func(c Cmd) (string, error) {
-		if strings.Contains(cmdline(c), "sysctl.d") {
-			return "", errors.New("sh: /etc/sysctl.d/99-laneway.conf: Read-only file system")
+		switch cmdline(c) {
+		case "sudo setcap cap_net_bind_service=ep /home/me/bin/lane":
+			granted = true
+			return "", nil
+		case "getcap /home/me/bin/lane":
+			if !granted {
+				return "", nil
+			}
+			return "/home/me/bin/lane cap_net_bind_service=ep\n", nil
+		default:
+			t.Errorf("unexpected system change: %s", cmdline(c))
+			return "", errors.New("unexpected command")
 		}
-		return "", nil
 	}
-
-	done, err := m.linux().AllowPrivilegedPorts(t.Context(), "/home/me/bin/lane")
-	if err != nil {
+	if _, err := m.linux().AllowPrivilegedPorts(t.Context(), "/home/me/bin/lane"); err != nil {
 		t.Fatal(err)
-	}
-
-	lines := m.run.lines()
-	if got := lines[len(lines)-1]; got != "sudo setcap cap_net_bind_service=+ep /home/me/bin/lane" {
-		t.Fatalf("last command %q, want setcap on the binary", got)
-	}
-	if !strings.Contains(done, "upgrad") {
-		t.Errorf("result %q should say setcap must be re-applied after upgrades", done)
 	}
 }
 
@@ -179,6 +138,8 @@ func TestPortPermission(t *testing.T) {
 		{name: "sysctl in Laneway's file", start: "80", ownFile: true, allowed: true, persist: true},
 		{name: "sysctl set by someone else", start: "80", allowed: true, persist: false},
 		{name: "setcap", start: "1024", getcap: "/usr/bin/lane cap_net_bind_service=ep\n", allowed: true, persist: true},
+		{name: "setcap with low live threshold", start: "80", getcap: "/usr/bin/lane cap_net_bind_service=ep\n", allowed: true, persist: true},
+		{name: "ineffective grant", start: "1024", getcap: "/usr/bin/lane cap_net_bind_service=p\n"},
 		{name: "nothing", start: "1024", allowed: false},
 	}
 	for _, tt := range tests {
@@ -312,5 +273,25 @@ func TestServiceStatus(t *testing.T) {
 	}
 	if !after.Installed || !after.Enabled || after.Active {
 		t.Fatalf("got %+v, want installed, enabled, not active", after)
+	}
+}
+
+func TestAllowPrivilegedPortsRejectsUnverifiedGrant(t *testing.T) {
+	m := newMachine(t).file(unprivilegedPortStart, "1024\n")
+	if _, err := m.linux().AllowPrivilegedPorts(t.Context(), "/usr/bin/lane"); err == nil || !strings.Contains(err.Error(), "getcap") {
+		t.Fatalf("want getcap recovery instructions, got %v", err)
+	}
+}
+
+func TestAllowPrivilegedPortsLeavesCustomCapabilitiesAlone(t *testing.T) {
+	m := newMachine(t).file(unprivilegedPortStart, "1024\n")
+	m.run.respond = func(c Cmd) (string, error) {
+		if c.Name != "getcap" {
+			t.Fatalf("unexpected change: %s", cmdline(c))
+		}
+		return "/usr/bin/lane cap_net_raw=ep\n", nil
+	}
+	if _, err := m.linux().AllowPrivilegedPorts(t.Context(), "/usr/bin/lane"); err == nil {
+		t.Fatal("want instructions to review custom capabilities")
 	}
 }

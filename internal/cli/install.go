@@ -40,7 +40,7 @@ func runInstall(ctx context.Context, env Env, args []string) error {
 	if perm.Allowed && perm.Persisted {
 		fmt.Fprintf(out, "Ports 80/443: already allowed (%s)\n", perm.Detail)
 	} else {
-		fmt.Fprintln(out, "Ports 80/443: allowing Laneway to bind them. This needs sudo, so you may be asked for your password.")
+		fmt.Fprintln(out, "Ports 80/443: using sudo setcap to grant cap_net_bind_service to the lane binary.")
 		done, err := plat.AllowPrivilegedPorts(ctx, exe)
 		if err != nil {
 			return fmt.Errorf("allowing ports 80 and 443: %w", err)

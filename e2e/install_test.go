@@ -23,6 +23,7 @@ func TestInstallSetsUpPortsServiceEngineAndCATrust(t *testing.T) {
 		t.Fatal("the service was installed without the lane binary's path")
 	}
 	assertContains(t, res.Stdout, "sudo")
+	assertContains(t, res.Stdout, "setcap")
 }
 
 func TestInstallStartsTheDaemonThroughTheService(t *testing.T) {

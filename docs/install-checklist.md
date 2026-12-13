@@ -8,7 +8,9 @@ The URLs below are under the default Root Domain, `localhost`, so run it with no
 
 ## Before you start
 
-- [ ] Build the binary to where it will stay. The service runs this exact path, and the setcap fallback is tied to it. Don't use `go run`.
+- [ ] Record `sysctl net.ipv4.ip_unprivileged_port_start` and whether `/etc/sysctl.d/99-laneway.conf` exists. Use a clean machine for the first install.
+
+- [ ] Build the binary to where it will stay. The service runs this exact path, and the file capability is tied to it. Don't use `go run`.
       `go build -o ~/.local/bin/lane ./cmd/lane`
 - [ ] No other Laneway daemon is running (`pgrep -ax lane`), and nothing is listening on 443 (`ss -ltnp 'sport = :443'`; on WSL2 also `powershell.exe "Get-NetTCPConnection -State Listen -LocalPort 443"`).
 - [ ] WSL2 only: systemd is on (`/etc/wsl.conf` has `[boot]` and `systemd=true`), and note the networking mode (`wslinfo --networking-mode`).
@@ -22,9 +24,8 @@ The URLs below are under the default Root Domain, `localhost`, so run it with no
 
 ### Port permission
 
-- [ ] `cat /etc/sysctl.d/99-laneway.conf` contains `net.ipv4.ip_unprivileged_port_start=80`.
-- [ ] `sysctl net.ipv4.ip_unprivileged_port_start` prints `80`.
-- [ ] If install said it fell back to setcap: `getcap ~/.local/bin/lane` shows `cap_net_bind_service=ep`.
+- [ ] `getcap ~/.local/bin/lane` shows `cap_net_bind_service=ep`. The recorded port threshold is unchanged and no sysctl file was created.
+- [ ] On a legacy installation with Laneway's sysctl active, repeating `lane install` leaves the existing file and threshold unchanged.
 
 ### Service
 
@@ -113,10 +114,12 @@ Needs a machine on a tailnet. On WSL2, Tailscale runs on Windows and WSL must us
 ## After a restart
 
 - [ ] Reboot (WSL2: `wsl.exe --shutdown` from Windows, then open a new shell).
-- [ ] `sysctl net.ipv4.ip_unprivileged_port_start` is still `80`.
+- [ ] `sysctl net.ipv4.ip_unprivileged_port_start` matches the recorded value and `getcap ~/.local/bin/lane` still shows `cap_net_bind_service=ep`.
 - [ ] The service started on its own (`systemctl --user is-active laneway` prints `active`), and `lane doctor` is all `ok`.
 
 ## After an upgrade
+
+- [ ] Upgrade a running capability-based install with `sh install.sh`. Declining sudo leaves the old binary and daemon running. Retry with sudo and confirm `getcap ~/.local/bin/lane` shows `cap_net_bind_service=ep`, the daemon restarted, and `lane doctor` confirms both ports.
 
 - [ ] With a Project Linked, remove the installed Plugins (`systemctl --user stop laneway`, `rm -r ~/.local/state/laneway/plugins`, `systemctl --user start laneway`), as an upgrade that leaves them behind does. Without running anything else, `lane plugin list` lists the Project's Plugins again within a few seconds, and `lane info` in the Project shows its Recipe and no `Config` error.
 - [ ] Do the same offline. `lane status` and `lane info` warn that Laneway couldn't fetch the Project's Plugins and say to run `lane doctor`. If the Project's config names an Engine, such as `engine = "postgres"` under `[database]`, `lane info`'s `Config` line says "the postgres Engine isn't installed; run `lane doctor` to fetch it from the Catalog", not `must be sqlite`. Back online, `lane doctor` fetches them and the warning and the `Config` error go.
