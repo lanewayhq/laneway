@@ -48,12 +48,7 @@ func (l *Linux) sudo(ctx context.Context, args ...string) error {
 	return err
 }
 
-// Port permission. Lowering net.ipv4.ip_unprivileged_port_start is preferred:
-// it is a kernel setting, so it survives upgrades of the binary. Laneway writes
-// its own sysctl.d file rather than relying on whoever set the live value.
-// A cap_net_bind_service file capability is the fallback; it is lost whenever
-// the binary is replaced, so `lane install` must be re-run after upgrades.
-
+// Older releases wrote a sysctl file. Honour it without changing host policy.
 const (
 	portStartSysctl = "net.ipv4.ip_unprivileged_port_start"
 	portStartProc   = "/proc/sys/net/ipv4/ip_unprivileged_port_start"
@@ -82,10 +77,25 @@ func (l *Linux) ownSysctlFile() bool {
 	return false
 }
 
+const bindCapability = "cap_net_bind_service=ep"
+
+func (l *Linux) fileCapabilities(ctx context.Context, exe string) (string, error) {
+	out, err := l.run(ctx, "getcap", exe)
+	if err != nil {
+		return "", fmt.Errorf("checking %s with getcap: %w (install libcap tools and retry)", exe, err)
+	}
+	return strings.TrimPrefix(strings.TrimSpace(out), exe+" "), nil
+}
+
 func (l *Linux) PortPermission(ctx context.Context, exe string) (PortPermission, error) {
 	start, err := l.portStart()
 	if err != nil {
 		return PortPermission{}, err
+	}
+	caps, capErr := l.fileCapabilities(ctx, exe)
+	if caps == bindCapability {
+		return PortPermission{Allowed: true, Persisted: true,
+			Detail: "cap_net_bind_service set on " + exe + " with setcap"}, nil
 	}
 	if start <= 80 {
 		if l.ownSysctlFile() {
@@ -95,32 +105,29 @@ func (l *Linux) PortPermission(ctx context.Context, exe string) (PortPermission,
 		return PortPermission{Allowed: true, Detail: fmt.Sprintf(
 			"%s=%d for now, but %s doesn't set it, so it may revert on reboot", portStartSysctl, start, sysctlFile)}, nil
 	}
-	if out, err := l.run(ctx, "getcap", exe); err == nil && strings.Contains(out, "cap_net_bind_service") {
-		return PortPermission{Allowed: true, Persisted: true, Detail: fmt.Sprintf(
-			"cap_net_bind_service set on %s with setcap (re-run `lane install` after upgrading Laneway)", exe)}, nil
+	if capErr != nil {
+		return PortPermission{}, capErr
 	}
 	return PortPermission{Detail: fmt.Sprintf("%s is %d and %s has no cap_net_bind_service", portStartSysctl, start, exe)}, nil
 }
 
 func (l *Linux) AllowPrivilegedPorts(ctx context.Context, exe string) (string, error) {
-	start, err := l.portStart()
+	caps, err := l.fileCapabilities(ctx, exe)
 	if err != nil {
 		return "", err
 	}
-	script := fmt.Sprintf("printf '%%s\\n' '# Written by `lane install`: lets Laneway bind ports 80 and 443 without root.' '%s' > %s",
-		sysctlLine, sysctlFile)
-	if start > 80 {
-		script += " && sysctl -w " + sysctlLine
+	if caps != "" {
+		return "", fmt.Errorf("review existing file capabilities on %s with getcap before changing them: %s", exe, caps)
 	}
-	sysctlErr := l.sudo(ctx, "sh", "-c", script)
-	if sysctlErr == nil {
-		return fmt.Sprintf("set %s in %s (this lets any local user bind ports 80-1023)", sysctlLine, sysctlFile), nil
+	if err := l.sudo(ctx, "setcap", bindCapability, exe); err != nil {
+		return "", fmt.Errorf("setcap on %s: %w (install libcap tools and use a filesystem supporting file capabilities, then re-run `lane install`)", exe, err)
 	}
-	if err := l.sudo(ctx, "setcap", "cap_net_bind_service=+ep", exe); err != nil {
-		return "", fmt.Errorf("writing %s failed (%v), and so did setcap on %s: %w", sysctlFile, sysctlErr, exe, err)
+	if caps, err := l.fileCapabilities(ctx, exe); err != nil {
+		return "", err
+	} else if caps != bindCapability {
+		return "", fmt.Errorf("cannot verify cap_net_bind_service on %s with getcap; check libcap tools and filesystem support, then re-run `lane install`", exe)
 	}
-	return fmt.Sprintf("couldn't write %s (%v), so set cap_net_bind_service on %s instead; "+
-		"re-run `lane install` after upgrading Laneway, because replacing the binary drops it", sysctlFile, sysctlErr, exe), nil
+	return "set cap_net_bind_service on " + exe, nil
 }
 
 // The service: a systemd user unit running `lane daemon`.

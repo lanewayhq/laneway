@@ -8,8 +8,9 @@
 #   LANEWAY_INSTALL_DIR  where to put `lane` (default: ~/.local/bin)
 #
 # It checks the download against the release's SHA256SUMS before installing.
-# On an upgrade it restarts Laneway's service if it is running. It never uses
-# sudo: run `lane install` afterwards to set up the service, ports and CA.
+# On an upgrade it restarts Laneway's service if it is running. Upgrades use sudo to
+# restore an existing file capability. For a fresh install run `lane install`
+# afterwards to set up the service, ports and CA.
 set -eu
 
 repo=lanewayhq/laneway
@@ -53,20 +54,24 @@ curl -fsSL --retry 3 -o "$tmp/SHA256SUMS" "$base/SHA256SUMS" || fail "couldn't d
 
 tar -xzf "$tmp/$asset" -C "$tmp"
 mkdir -p "$dir"
-# `lane install` may have let the old binary bind ports 80 and 443 itself
-# (setcap); a new file doesn't keep that.
-had_cap=
-if command -v getcap >/dev/null 2>&1 && [ -f "$dir/lane" ] && getcap "$dir/lane" 2>/dev/null | grep -q cap_net_bind_service; then
-	had_cap=1
+# Stage on the destination filesystem so the rename preserves the grant.
+stage=$(mktemp -d "$dir/.lane.XXXXXXXX")
+trap 'rm -rf "$tmp" "$stage"' EXIT
+install -m 0755 "$tmp/lane_linux_$arch/lane" "$stage/lane"
+if [ -f "$dir/lane" ]; then
+	caps=$(getcap "$dir/lane") || fail "cannot check the existing binary; install getcap (libcap) and retry"
+	if [ "$caps" = "$dir/lane cap_net_bind_service=ep" ]; then
+		echo "Restoring cap_net_bind_service on the new lane binary with sudo setcap."
+		sudo setcap cap_net_bind_service=ep "$stage/lane" ||
+			fail "setcap failed; the existing installation is unchanged"
+		caps=$(getcap "$stage/lane") && [ "$caps" = "$stage/lane cap_net_bind_service=ep" ] ||
+			fail "cannot verify cap_net_bind_service with getcap; the existing installation is unchanged"
+	elif [ -n "$caps" ]; then
+		fail "custom file capabilities on $dir/lane; review them with getcap before upgrading manually"
+	fi
 fi
-# Replace the file rather than write into it, so a running daemon keeps its
-# old binary until it restarts.
-install -m 0755 "$tmp/lane_linux_$arch/lane" "$dir/lane.new"
-mv -f "$dir/lane.new" "$dir/lane"
+mv -f "$stage/lane" "$dir/lane"
 echo "Installed $("$dir/lane" version) to $dir/lane"
-if [ -n "$had_cap" ]; then
-	echo "The old lane could bind ports 80 and 443 itself; run \`lane install\` again to give the new one that permission."
-fi
 
 if command -v systemctl >/dev/null 2>&1 && systemctl --user is-active --quiet laneway.service 2>/dev/null &&
 	systemctl --user show -p ExecStart laneway.service 2>/dev/null | grep -q "path=$dir/lane "; then

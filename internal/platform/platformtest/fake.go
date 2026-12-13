@@ -207,8 +207,8 @@ func (f *Fake) AllowPrivilegedPorts(context.Context, string) (string, error) {
 	defer f.mu.Unlock()
 	f.actions = append(f.actions, "allow ports")
 	f.ports = platform.PortPermission{Allowed: true, Persisted: true,
-		Detail: "net.ipv4.ip_unprivileged_port_start=80 (fake)"}
-	return "set net.ipv4.ip_unprivileged_port_start=80", nil
+		Detail: "cap_net_bind_service set with setcap (fake)"}
+	return "set cap_net_bind_service", nil
 }
 
 func (f *Fake) TrustStores() []platform.TrustStore {

@@ -28,7 +28,7 @@ Laneway's knowledge of stacks, tools and services comes from **Plugins**: Larave
 
 ## Install
 
-Laneway runs on Linux (x86_64 and arm64) and WSL2 with systemd. You need git, and for Services Podman or Docker; mise provides your Projects' runtimes.
+Laneway runs on Linux (x86_64 and arm64) and WSL2 with systemd. You need git, the libcap tools (`getcap` and `setcap`), and for Services Podman or Docker; mise provides your Projects' runtimes.
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/lanewayhq/laneway/main/install.sh | sh
@@ -46,6 +46,14 @@ Then set up the service, ports 80 and 443, and the local CA (it asks for sudo at
 lane install
 lane doctor
 ```
+
+### Port permissions and upgrades
+
+On Linux and WSL2, `lane install` uses `sudo setcap` to grant the `lane` executable permission to bind privileged ports, including 80 and 443. It checks the result with `getcap` and leaves the host's port threshold alone. If this fails, install `libcap2-bin` on Debian or Ubuntu, or `libcap` on Fedora or Arch. Keep the binary on a Linux filesystem that supports file capabilities and honours them at execution time. On WSL2, use your Linux home directory. Retry `lane install`.
+
+**Recommended upgrade** — run the download command above again. If the installed binary has the grant, the script asks sudo to restore it on the replacement before switching files. If granting or verifying it fails, the current binary and service stay in place. If you have custom file capabilities, the installer stops so you can review them before upgrading manually. Run `lane doctor` afterwards. If you replace the binary yourself, run `lane install` again, then `systemctl --user restart laneway` and `lane doctor`.
+
+**Existing installations** — older versions may have lowered the port threshold for all users in `/etc/sysctl.d/99-laneway.conf`. Laneway still recognises that setting. To migrate, check `getcap "$(command -v lane)"` for custom grants before proceeding. If it prints nothing, grant the installed binary permission with `sudo setcap cap_net_bind_service=ep "$(command -v lane)"` and verify `getcap "$(command -v lane)"` shows `cap_net_bind_service=ep`. Check that no other application relies on the lower threshold. If the file contains only Laneway's original setting, remove that file, reboot to restore the host's configured policy, then run `lane doctor`.
 
 ## Quick start
 
