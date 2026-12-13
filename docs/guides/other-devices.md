@@ -81,6 +81,52 @@ New-NetFirewallHyperVRule -Name Laneway -DisplayName "Laneway (HTTP and HTTPS)" 
 
 The GUID is the one Windows uses for WSL. Laneway never changes Windows' firewall itself. The machine this was checked on let other devices in without a rule, so the command hasn't been tried where one is needed; if it doesn't work for you, please open an issue.
 
+### 2.2 Fedora with firewalld and Tailscale
+
+If the Dashboard opens on your PC but both the CA page and the Dashboard time out on your phone, check firewalld. On Fedora Workstation 45 we saw this even with a successful Tailscale ping and a clean `lane doctor`. A local request to the PC's own Tailscale IP doesn't test the firewall path from another device.
+
+Check that `lane root-domain` shows Tailscale listening, then find the zone that handles `tailscale0`. If the interface has no assigned zone, firewalld normally uses the default zone.
+
+```sh
+firewall-cmd --get-active-zones
+zone=$(firewall-cmd --get-zone-of-interface=tailscale0) || zone=$(firewall-cmd --get-default-zone)
+ip=$(tailscale ip -4)
+echo "$zone $ip"
+```
+
+Check the zone and IP before continuing. With Tailscale's normal Linux packet filtering enabled, these rules allow [Tailscale IPv4 addresses](https://tailscale.com/kb/1015/100.x-addresses) to reach TCP ports 80 and 443 on this PC's Tailscale IP. They match addresses in the zone, so keep Tailscale's packet filtering enabled. Any peer your tailnet policy allows can reach the Dashboard and manage Worktrees (§6). For one phone only, replace `100.64.0.0/10` with its Tailscale IPv4 address followed by `/32`.
+
+In the same shell, test for ten minutes. Run this after setting the Root Domain (§3) so you can try both URLs from the phone.
+
+```sh
+laneway_web_rules() {
+  action=$1
+  shift
+  for port in 80 443; do
+    rule="rule family=ipv4 source address=100.64.0.0/10 destination address=$ip/32 port port=$port protocol=tcp accept"
+    sudo firewall-cmd --zone="$zone" "--${action}-rich-rule=$rule" "$@" || return 1
+  done
+}
+laneway_web_rules add --timeout=600
+```
+
+Open `http://laneway.lw.example.com/ca` and `https://laneway.lw.example.com` using your Root Domain. A certificate warning means the phone reached the server. Follow §4 to trust the CA.
+
+If the test works, replace the timed rules and save just these two rules. If the test has already expired, skip the first line.
+
+```sh
+laneway_web_rules remove
+laneway_web_rules add
+laneway_web_rules add --permanent
+```
+
+If the PC's Tailscale IP changes, remove the old rules with the old `ip` value and repeat the setup. To undo the change, use the same function and zone:
+
+```sh
+laneway_web_rules remove
+laneway_web_rules remove --permanent
+```
+
 ## 3. Switch to the Root Domain
 
 ```sh
@@ -194,14 +240,14 @@ Run `lane doctor` on your PC first. As well as its other checks, it looks at you
 | --- | --- |
 | `lane root-domain set`: "DNS doesn't send names under lw.example.com to an address Laneway listens on" | The wildcard record is missing, points at another address, or hasn't reached your resolver yet. Create the record it prints (§1), wait a few minutes and try again. If the record says `<the address your other devices reach this machine on>`, add that address to `listen` first (§2). |
 | `lane root-domain` shows `tailscale (not listening: Tailscale isn't installed …)` or `… has no IPv4 address` | Install Tailscale (on WSL2, on Windows), log in and connect. Laneway starts listening within seconds. |
-| The phone times out, but the PC opens the Worktree | The phone isn't on the network the address belongs to (connect Tailscale on it), or, on WSL2, Windows' firewall blocks it (§2.1). |
+| The phone times out, but the PC opens the Worktree | Connect the phone to Tailscale and check your tailnet policy. Check Windows' firewall on WSL2 (§2.1) or [firewalld on Fedora](#22-fedora-with-firewalld-and-tailscale). |
 | The phone warns about the certificate | The CA isn't installed or, on iPhone, not fully trusted (§4). In Firefox on Android, turn on **Use third party CA certificates**. |
 | A page shows **This address has moved** | Something still uses a `.localhost` URL (§3). Follow the link, and fix the bookmark, env key (§5) or code it came from. |
 | Assets, fetches or WebSockets fail with a `404` naming another URL | The same, for a request other than a page load: fix the URL it names. |
 
 ## 9. Going back
 
-`lane root-domain reset` moves everything back under `localhost`. To stop other devices reaching your PC too, remove `listen` from `~/.config/laneway/config.toml`, and delete the DNS record. On WSL2, remove the firewall rule in an administrator PowerShell:
+`lane root-domain reset` moves everything back under `localhost`. To stop other devices reaching your PC too, remove `listen` from `~/.config/laneway/config.toml`, and delete the DNS record. If you added firewalld rules, remove them as shown in [§2.2](#22-fedora-with-firewalld-and-tailscale). On WSL2, remove the firewall rule in an administrator PowerShell:
 
 ```powershell
 Remove-NetFirewallHyperVRule -Name Laneway
