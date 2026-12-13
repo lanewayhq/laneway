@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
@@ -89,9 +90,17 @@ func runDoctor(ctx context.Context, env Env, args []string) error {
 	}
 
 	checkService(ctx, r, plat)
-	for _, port := range []int{httpsPort, httpPort} {
-		checkPort(ctx, r, plat, port, "", info.PID)
+	// A file capability can hide the daemon's PID from ss even for the
+	// same user. The daemon reports the addresses of its actual listeners.
+	checkWebPort := func(port int, addr string) {
+		if ap, err := netip.ParseAddrPort(addr); daemonErr == nil && err == nil && int(ap.Port()) == port {
+			r.check(statusOK, fmt.Sprintf("port %d", port), "bound by Laneway", "")
+			return
+		}
+		checkPort(ctx, r, plat, port, "", info.PID, false)
 	}
+	checkWebPort(httpsPort, info.ProxyAddr)
+	checkWebPort(httpPort, info.HTTPAddr)
 	if daemonErr == nil {
 		// Each Service's port, which Laneway listens on to start it.
 		c, cancel := daemonCtx()
@@ -101,7 +110,7 @@ func runDoctor(ctx context.Context, env Env, args []string) error {
 			r.check(statusWarn, "Service ports", "can't list the Services: "+err.Error(), "")
 		}
 		for _, s := range services {
-			checkPort(ctx, r, plat, s.Port, s.Name, info.PID)
+			checkPort(ctx, r, plat, s.Port, s.Name, info.PID, s.Error == "")
 		}
 	}
 	checkPortPermission(ctx, r, plat)
@@ -263,7 +272,7 @@ func checkService(ctx context.Context, r *report, plat platform.Platform) {
 // checkPort reports who holds port, which Laneway needs for what (such as
 // "redis:7"; "" for its own HTTP and HTTPS ports). daemonPID is the running
 // daemon's, or 0.
-func checkPort(ctx context.Context, r *report, plat platform.Platform, port int, what string, daemonPID int) {
+func checkPort(ctx context.Context, r *report, plat platform.Platform, port int, what string, daemonPID int, serviceReady bool) {
 	name := fmt.Sprintf("port %d", port)
 	if what != "" {
 		name += " (" + what + ")"
@@ -275,7 +284,9 @@ func checkPort(ctx context.Context, r *report, plat platform.Platform, port int,
 	}
 	var others []string
 	for _, h := range holders {
-		if daemonPID != 0 && h.PID == daemonPID && !h.Windows {
+		// A Service reports an error if it failed to bind. Only use this
+		// evidence when ss cannot identify the process holding its port.
+		if daemonPID != 0 && !h.Windows && (h.PID == daemonPID || (h.PID == 0 && serviceReady)) {
 			r.check(statusOK, name, "bound by Laneway", "")
 			return
 		}
